@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0f14">
+<title>Speedometer</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b0f14;--ink:#f2f5f7;--dim:#7d8a96;--track:#1c252e;--accent:#b8f5d0;--warn:#ffb4a2}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:calc(16px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));-webkit-user-select:none;user-select:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+header{width:100%;max-width:480px;display:flex;justify-content:space-between;align-items:center}
+h1{font:700 20px/1 'Space Grotesk',sans-serif;margin:0}
+#status{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:6px}
+#dot{width:9px;height:9px;border-radius:50%;background:var(--dim)}
+#dot.on{background:var(--accent);box-shadow:0 0 10px var(--accent)}
+#dot.err{background:var(--warn)}
+.gauge{position:relative;width:100%;max-width:420px;aspect-ratio:1;margin:12px 0 0}
+.gauge svg{width:100%;height:100%}
+.readout{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-top:6%}
+#speed{font:700 clamp(84px,30vw,140px)/1 'Space Grotesk',sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+#unitBtn{margin-top:6px;background:var(--track);color:var(--ink);border:0;border-radius:999px;padding:10px 18px;font:600 16px Inter,sans-serif;min-height:44px;cursor:pointer}
+.stats{width:100%;max-width:480px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:8px}
+.stat{background:#121a22;border-radius:16px;padding:14px 16px}
+.stat b{display:block;font:700 26px/1.2 'Space Grotesk',sans-serif;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--dim)}
+.controls{width:100%;max-width:480px;display:flex;gap:10px;margin-top:14px}
+.controls button{flex:1;min-height:56px;border:0;border-radius:16px;font:700 18px 'Space Grotesk',sans-serif;cursor:pointer}
+#go{background:var(--accent);color:#0b0f14}
+#go.stop{background:var(--warn)}
+#reset{background:var(--track);color:var(--ink);flex:0 0 33%}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#msg{max-width:480px;margin-top:14px;font-size:14px;color:var(--dim);text-align:center}
+#msg.err{color:var(--warn)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Speedometer</h1>
+  <div id="status"><i id="dot"></i><span id="gps">GPS off</span></div>
+</header>
+
+<div class="gauge">
+  <svg viewBox="0 0 200 200" aria-hidden="true">
+    <path id="track" d="" fill="none" stroke="#1c252e" stroke-width="12" stroke-linecap="round"/>
+    <path id="arc" d="" fill="none" stroke="#b8f5d0" stroke-width="12" stroke-linecap="round"/>
+    <g id="ticks"></g>
+  </svg>
+  <div class="readout">
+    <div id="speed" aria-live="polite">0</div>
+    <button id="unitBtn" aria-label="Switch units">mph</button>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat"><b id="max">0</b><span>Top speed</span></div>
+  <div class="stat"><b id="avg">0</b><span>Average (moving)</span></div>
+  <div class="stat"><b id="dist">0.00</b><span id="distLbl">Distance (mi)</span></div>
+  <div class="stat"><b id="time">0:00</b><span>Trip time</span></div>
+</div>
+
+<div class="controls">
+  <button id="go">Start</button>
+  <button id="reset">Reset</button>
+</div>
+<p id="msg">Tap Start and allow location access. Works best outdoors with a clear view of the sky.</p>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const U={mph:{f:2.236936,d:1609.344,max:100,dl:'mi'},'km/h':{f:3.6,d:1000,max:160,dl:'km'}};
+let unit='mph';
+try{unit=localStorage.getItem('spd-unit')||'mph'}catch(e){}
+if(!U[unit])unit='mph';
+
+let watch=null,wake=null,timer=null;
+let st={cur:0,max:0,dist:0,moving:0,start:0,elapsed:0,last:null};
+
+// gauge geometry: 270° sweep
+const cx=100,cy=100,r=84,a0=135,sweep=270;
+const pt=(deg,rad)=>{const t=deg*Math.PI/180;return[cx+rad*Math.cos(t),cy+rad*Math.sin(t)]};
+const arcPath=frac=>{
+  frac=Math.max(0.0001,Math.min(1,frac));
+  const [x1,y1]=pt(a0,r),[x2,y2]=pt(a0+sweep*frac,r);
+  return `M${x1.toFixed(2)} ${y1.toFixed(2)} A${r} ${r} 0 ${sweep*frac>180?1:0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+};
+$('track').setAttribute('d',arcPath(1));
+function drawTicks(){
+  const m=U[unit].max,step=m/5;let h='';
+  for(let i=0;i<=5;i++){
+    const d=a0+sweep*i/5,[x,y]=pt(d,r-22);
+    h+=`<text x="${x.toFixed(1)}" y="${(y+4).toFixed(1)}" fill="#7d8a96" font-size="10" font-family="Inter" text-anchor="middle">${Math.round(step*i)}</text>`;
+  }
+  $('ticks').innerHTML=h;
+}
+
+function hav(a,b){
+  const R=6371000,toR=Math.PI/180;
+  const dLat=(b.lat-a.lat)*toR,dLon=(b.lon-a.lon)*toR;
+  const s=Math.sin(dLat/2)**2+Math.cos(a.lat*toR)*Math.cos(b.lat*toR)*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.sqrt(s));
+}
+const fmtT=s=>{s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(x).padStart(2,'0')}`:`${m}:${String(x).padStart(2,'0')}`};
+
+function render(){
+  const u=U[unit],v=st.cur*u.f;
+  $('speed').textContent=Math.round(v);
+  $('arc').setAttribute('d',arcPath(v/u.max));
+  $('arc').style.opacity=v<0.5?0:1;
+  $('max').textContent=Math.round(st.max*u.f);
+  $('avg').textContent=st.moving>0?Math.round(st.dist/st.moving*u.f):0;
+  $('dist').textContent=(st.dist/u.d).toFixed(2);
+  $('distLbl').textContent=`Distance (${u.dl})`;
+  $('time').textContent=fmtT(st.elapsed+(st.start?(Date.now()-st.start)/1000:0));
+  $('unitBtn').textContent=unit;
+}
+
+function onPos(p){
+  const c=p.coords,now={lat:c.latitude,lon:c.longitude,t:p.timestamp,acc:c.accuracy};
+  $('dot').className='on';
+  $('gps').textContent=`±${Math.round(c.accuracy)} m`;
+  $('msg').className='';$('msg').textContent=c.accuracy>50?'Weak GPS signal — readings may jump.':'Tracking. Keep this screen open.';
+  let spd=(c.speed!=null&&!isNaN(c.speed)&&c.speed>=0)?c.speed:null;
+  const L=st.last;
+  if(L&&now.acc<60){
+    const d=hav(L,now),dt=(now.t-L.t)/1000;
+    if(dt>0){
+      if(spd==null)spd=d/dt;
+      if(d>Math.max(3,now.acc*0.5)&&spd>0.5){st.dist+=d;st.moving+=dt}
+    }
+  }
+  if(spd==null)spd=0;
+  if(spd<0.4)spd=0; // ignore GPS jitter while standing still
+  st.cur=spd;
+  if(now.acc<40&&spd>st.max&&spd<120)st.max=spd;
+  if(!L||now.acc<60)st.last=now;
+  render();
+}
+function onErr(e){
+  $('dot').className='err';$('gps').textContent='No GPS';
+  $('msg').className='err';
+  $('msg').textContent=e.code===1?'Location permission was denied. Allow location for this site in your browser settings, then tap Start again.':'Could not get a GPS fix yet. Try moving outdoors.';
+  if(e.code===1)stop();
+}
+
+async function keepAwake(){try{wake=await navigator.wakeLock?.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(watch!==null&&document.visibilityState==='visible')keepAwake()});
+
+function start(){
+  if(!('geolocation' in navigator)){$('msg').className='err';$('msg').textContent='This browser has no location support.';return}
+  if(!window.isSecureContext){$('msg').className='err';$('msg').textContent='Location needs a secure (https) link. Open this page from an https address.';return}
+  watch=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:0,timeout:15000});
+  st.start=Date.now();
+  timer=setInterval(render,1000);
+  keepAwake();
+  $('go').textContent='Stop';$('go').classList.add('stop');
+  $('gps').textContent='Searching…';
+}
+function stop(){
+  if(watch!==null)navigator.geolocation.clearWatch(watch);
+  watch=null;clearInterval(timer);
+  if(st.start){st.elapsed+=(Date.now()-st.start)/1000;st.start=0}
+  st.cur=0;st.last=null;
+  try{wake?.release()}catch(e){}
+  $('go').textContent='Start';$('go').classList.remove('stop');
+  $('dot').className='';$('gps').textContent='GPS off';
+  render();
+}
+
+$('go').addEventListener('click',()=>watch===null?start():stop());
+$('reset').addEventListener('click',()=>{const on=watch!==null;if(on)stop();st={cur:0,max:0,dist:0,moving:0,start:0,elapsed:0,last:null};render();if(on)start()});
+$('unitBtn').addEventListener('click',()=>{unit=unit==='mph'?'km/h':'mph';try{localStorage.setItem('spd-unit',unit)}catch(e){}drawTicks();render()});
+
+drawTicks();render();
+}
+</script>
+</body>
+</html>
