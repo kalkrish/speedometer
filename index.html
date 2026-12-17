@@ -21,7 +21,9 @@ h1{font:700 20px/1 'Space Grotesk',sans-serif;margin:0}
 .gauge{position:relative;width:100%;max-width:420px;aspect-ratio:1;margin:12px 0 0}
 .gauge svg{width:100%;height:100%}
 .readout{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-top:6%}
-#speed{font:700 clamp(84px,30vw,140px)/1 'Space Grotesk',sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+#speed{font:700 clamp(84px,30vw,140px)/1 'Space Grotesk',sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.03em;transition:opacity .3s}
+#speed.w3{font-size:clamp(64px,21vw,108px)}
+#speed.stale{opacity:.4}
 #unitBtn{margin-top:6px;background:var(--track);color:var(--ink);border:0;border-radius:999px;padding:10px 18px;font:600 16px Inter,sans-serif;min-height:44px;cursor:pointer}
 .stats{width:100%;max-width:480px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:8px}
 .stat{background:#121a22;border-radius:16px;padding:14px 16px}
@@ -71,7 +73,9 @@ button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 <script>
 {
 const $=id=>document.getElementById(id);
-const U={mph:{f:2.236936,d:1609.344,max:100,dl:'mi'},'km/h':{f:3.6,d:1000,max:160,dl:'km'}};
+const U={mph:{f:2.236936,d:1609.344,scales:[100,150,200,250],dl:'mi'},'km/h':{f:3.6,d:1000,scales:[150,200,300,400],dl:'km'}};
+let dialMax=0;
+const scaleFor=()=>{const u=U[unit],peak=Math.max(st.cur,st.max)*u.f;return u.scales.find(x=>peak<=x*0.95)||u.scales[u.scales.length-1]};
 let unit='mph';
 try{unit=localStorage.getItem('spd-unit')||'mph'}catch(e){}
 if(!U[unit])unit='mph';
@@ -89,7 +93,7 @@ const arcPath=frac=>{
 };
 $('track').setAttribute('d',arcPath(1));
 function drawTicks(){
-  const m=U[unit].max,step=m/5;let h='';
+  const m=dialMax,step=m/5;let h='';
   for(let i=0;i<=5;i++){
     const d=a0+sweep*i/5,[x,y]=pt(d,r-22);
     h+=`<text x="${x.toFixed(1)}" y="${(y+4).toFixed(1)}" fill="#7d8a96" font-size="10" font-family="Inter" text-anchor="middle">${Math.round(step*i)}</text>`;
@@ -106,9 +110,11 @@ function hav(a,b){
 const fmtT=s=>{s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(x).padStart(2,'0')}`:`${m}:${String(x).padStart(2,'0')}`};
 
 function render(){
-  const u=U[unit],v=st.cur*u.f;
+  const u=U[unit],v=st.cur*u.f,sc=scaleFor();
+  if(sc!==dialMax){dialMax=sc;drawTicks()}
   $('speed').textContent=Math.round(v);
-  $('arc').setAttribute('d',arcPath(v/u.max));
+  $('speed').classList.toggle('w3',Math.round(v)>=100);
+  $('arc').setAttribute('d',arcPath(v/dialMax));
   $('arc').style.opacity=v<0.5?0:1;
   $('max').textContent=Math.round(st.max*u.f);
   $('avg').textContent=st.moving>0?Math.round(st.dist/st.moving*u.f):0;
@@ -120,6 +126,7 @@ function render(){
 
 function onPos(p){
   const c=p.coords,now={lat:c.latitude,lon:c.longitude,t:p.timestamp,acc:c.accuracy};
+  $('speed').classList.remove('stale');
   $('dot').className='on';
   $('gps').textContent=`±${Math.round(c.accuracy)} m`;
   $('msg').className='';$('msg').textContent=c.accuracy>50?'Weak GPS signal — readings may jump.':'Tracking. Keep this screen open.';
@@ -140,6 +147,12 @@ function onPos(p){
   render();
 }
 function onErr(e){
+  if(e.code!==1&&watch!==null){
+    $('dot').className='err';$('gps').textContent='No signal';
+    $('speed').classList.add('stale');
+    $('msg').className='';$('msg').textContent='Signal lost (tunnel?). Showing last speed, will resume automatically.';
+    return;
+  }
   $('dot').className='err';$('gps').textContent='No GPS';
   $('msg').className='err';
   $('msg').textContent=e.code===1?'Location permission was denied. Allow location for this site in your browser settings, then tap Start again.':'Could not get a GPS fix yet. Try moving outdoors.';
@@ -163,7 +176,7 @@ function stop(){
   if(watch!==null)navigator.geolocation.clearWatch(watch);
   watch=null;clearInterval(timer);
   if(st.start){st.elapsed+=(Date.now()-st.start)/1000;st.start=0}
-  st.cur=0;st.last=null;
+  st.cur=0;st.last=null;$('speed').classList.remove('stale');
   try{wake?.release()}catch(e){}
   $('go').textContent='Start';$('go').classList.remove('stop');
   $('dot').className='';$('gps').textContent='GPS off';
@@ -172,9 +185,9 @@ function stop(){
 
 $('go').addEventListener('click',()=>watch===null?start():stop());
 $('reset').addEventListener('click',()=>{const on=watch!==null;if(on)stop();st={cur:0,max:0,dist:0,moving:0,start:0,elapsed:0,last:null};render();if(on)start()});
-$('unitBtn').addEventListener('click',()=>{unit=unit==='mph'?'km/h':'mph';try{localStorage.setItem('spd-unit',unit)}catch(e){}drawTicks();render()});
+$('unitBtn').addEventListener('click',()=>{unit=unit==='mph'?'km/h':'mph';try{localStorage.setItem('spd-unit',unit)}catch(e){}dialMax=0;render()});
 
-drawTicks();render();
+render();
 }
 </script>
 </body>
